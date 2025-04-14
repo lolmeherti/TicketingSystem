@@ -386,6 +386,7 @@ export function PostFormDialog({
                                                                                         setOriginalDescription(currentDesc)
                                                                                         form.setValue("desc", data.description)
                                                                                         setIsDescriptionModified(true)
+                                                                                        setIsPreview(true)
 
                                                                                         toast({
                                                                                             title: "Description optimized",
@@ -1013,14 +1014,14 @@ export function PostFormDialog({
 
                             if (data?.success) {
                                 toast({
-                                    title: "Pull request successful!",
+                                    title: "Branch successful!",
                                     description: "Your pull request was generated and is ready to be reviewed.",
                                 })
 
                                 await fetchBranches()
                             } else {
                                 toast({
-                                    title: "Pull request failed",
+                                    title: "Branch failed",
                                     description: data?.message || "Unknown error occurred.",
                                     variant: "destructive",
                                 })
