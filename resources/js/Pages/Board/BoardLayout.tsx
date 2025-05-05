@@ -20,6 +20,7 @@ import { DateFilter } from "./components/DateFilter"
 import { AISettingsDialog } from "@/Pages/Board/components/AiIntegrationFormDialog"
 
 import { BoardProvider, useBoardContext } from "./BoardContext"
+import {clsx} from "clsx";
 
 const PreventCloseMenuItem = React.forwardRef<HTMLDivElement, React.ComponentPropsWithoutRef<typeof DropdownMenuItem>>(
     ({ children, ...props }, forwardedRef) => (
@@ -232,14 +233,25 @@ function InnerBoardLayout() {
                         variant="ghost"
                         size="icon"
                         onClick={handlePinToggle}
-                        className="h-7 w-7 p-0 text-zinc-400 hover:text-zinc-100 hover:bg-white/10"
                         aria-label={isSidebarPinned ? "Unpin sidebar" : "Pin sidebar"}
-                    >
-                        {isSidebarPinned ? (
-                            <Pin className="h-4 w-4 fill-zinc-300 stroke-zinc-300" />
-                        ) : (
-                            <PinOff className="h-4 w-4 stroke-gray-400 group-hover:stroke-gray-600" />
+                        className={clsx(
+                            "border border-white/10 transition-colors",
+
+                            "hover:bg-transparent hover:ring-0",
+
+                            "hover:text-zinc-100",
+
+                            isSidebarPinned ? "text-zinc-100" : "text-zinc-400"
                         )}
+                    >
+                        <Pin
+                            className={clsx(
+                                "h-4 w-4 transition-colors",
+                                isSidebarPinned
+                                    ? "fill-current stroke-current"
+                                    : "fill-none stroke-current"
+                            )}
+                        />
                     </Button>
                 </div>
 
@@ -265,15 +277,15 @@ function InnerBoardLayout() {
                                             <Settings className="h-4 w-4" />
                                         </Button>
                                     </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" className="bg-zinc-800 border-zinc-700 text-zinc-200 shadow-xl">
+                                    <DropdownMenuContent align="end" className="bg-gradient-to-br from-zinc-850 to-zinc-900 rounded-lg border border-white/10 text-zinc-100 shadow-xl w-48">
                                         <DropdownMenuItem
-                                            className="hover:bg-zinc-700 cursor-pointer text-sm"
+                                            className="text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus:bg-zinc-800 focus:text-zinc-100 cursor-pointer rounded-sm"
                                             onClick={() => console.log(`Edit board ${board.id}`)}
                                         >
                                             Edit
                                         </DropdownMenuItem>
                                         <DropdownMenuItem
-                                            className="hover:bg-zinc-700 cursor-pointer text-sm"
+                                            className="text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus:bg-zinc-800 focus:text-zinc-100 cursor-pointer rounded-sm"
                                             onClick={() => openAIIntegration(board)}
                                         >
                                             AI Integration
@@ -292,7 +304,7 @@ function InnerBoardLayout() {
                     <div className="flex items-center gap-2 mt-3">
                         <Link
                             href={route("profile.edit")}
-                            className="flex items-center justify-center h-8 w-8 rounded-md bg-zinc-800 hover:bg-zinc-700 transition-colors text-zinc-300 hover:text-zinc-100"
+                            className="flex items-center justify-center h-8 w-8 rounded-md border border-white/10 bg-transparent hover:bg-zinc-800 hover:ring-1 hover:ring-white/20 transition-all text-zinc-400 hover:text-zinc-100"
                             aria-label="User Profile"
                         >
                             <User className="h-4 w-4" />
@@ -301,7 +313,7 @@ function InnerBoardLayout() {
                             href={route("logout")}
                             method="post"
                             as="button"
-                            className="flex items-center justify-center h-8 w-8 rounded-md bg-zinc-800 text-zinc-300 hover:bg-red-900/50 hover:text-red-100 transition-colors"
+                            className="flex items-center justify-center h-8 w-8 rounded-md border border-white/10 bg-transparent text-zinc-400 hover:bg-red-800/50 hover:text-red-100 hover:ring-1 hover:ring-red-500/30 transition-all"
                             aria-label="Logout"
                         >
                             <LogOut className="h-4 w-4" />
@@ -318,11 +330,17 @@ function InnerBoardLayout() {
                 `}
             >
                 {/* Header/Toolbar */}
-                <div className="flex items-center justify-between border-b border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 h-16 px-6 flex-shrink-0">
+                <div className="flex items-center justify-between border-b border-white/10 bg-gradient-to-br from-zinc-850 to-zinc-950 h-16 px-6 flex-shrink-0">
                     {/* Left Side: Title & Delete */}
                     <div className="flex items-center space-x-3">
                         <h1 className="text-xl font-semibold text-zinc-100 truncate">{boardTitle}</h1>
-                        {boardId && <DeleteButton resourceId={boardId} type="Board" buttonClassName="text-zinc-400 hover:text-zinc-100 hover:bg-white/10" iconSize={16} />}
+                        {boardId &&
+                            <DeleteButton
+                                resourceId={boardId}
+                                type="Board"
+                                className="h-8 w-8 border border-white/10 bg-transparent transition-all text-zinc-400 hover:bg-red-800/50 hover:text-red-100 hover:ring-1 hover:ring-red-500/30"
+                            />
+                        }
                     </div>
 
                     {/* Middle: Notifications (Optional - Keep or remove for minimalism) */}
@@ -345,7 +363,7 @@ function InnerBoardLayout() {
                                 <Input
                                     type="search"
                                     placeholder="Search tasks..."
-                                    className="pl-8 w-[200px] bg-zinc-800 text-white border-zinc-700 focus:border-white focus:ring-1 focus:ring-white"
+                                    className="pl-8 w-[200px] bg-zinc-850 text-white border border-white/40 placeholder:text-zinc-400 focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600 hover:border-zinc-600 transition-colors"
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
                                 />
@@ -355,14 +373,14 @@ function InnerBoardLayout() {
                                 <DropdownMenuTrigger asChild>
                                     <Button
                                         variant="outline"
-                                        className="bg-zinc-800 border-zinc-700 hover:bg-zinc-700 hover:border-zinc-600"
+                                        className="border border-white/40 bg-zinc-850 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:ring-offset-zinc-950 focus-visible:ring-2 focus-visible:ring-zinc-600 focus-visible:ring-offset-2 transition-all"
                                     >
                                         {selectedAssignees.length > 0 ? `${selectedAssignees.length} selected` : "All Assignees"}
                                         <ChevronDown className="ml-2 h-4 w-4" />
                                     </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent
-                                    className="my-1 bg-zinc-800 border-zinc-700 text-white"
+                                    className="my-1 bg-gradient-to-br from-zinc-850 to-zinc-900 rounded-lg border border-white/10 text-zinc-100 shadow-xl p-1"
                                     onKeyDown={(e) => e.preventDefault()}
                                 >
                                     <div className="relative p-2">
@@ -373,12 +391,12 @@ function InnerBoardLayout() {
                                             value={assigneeSearchQuery}
                                             onChange={(e) => setAssigneeSearchQuery(e.target.value)}
                                             onKeyDown={(e) => e.stopPropagation()}
-                                            className="pl-8 w-full bg-zinc-800 text-white border-zinc-700 focus:border-white focus:ring-1 focus:ring-white"
+                                            className="pl-8 w-full bg-zinc-900 text-zinc-100 border-zinc-700 placeholder:text-zinc-500 focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                                         />
                                     </div>
                                     <PreventCloseMenuItem
                                         onClick={() => setSelectedAssignees([])}
-                                        className="hover:bg-zinc-700 hover:text-white"
+                                        className="text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50 cursor-pointer rounded-sm p-2"
                                     >
                                         All Assignees
                                     </PreventCloseMenuItem>
@@ -386,9 +404,12 @@ function InnerBoardLayout() {
                                         (assignee: any) => (
                                             <PreventCloseMenuItem
                                                 key={assignee.id}
-                                                className={`my-1 hover:bg-zinc-700 ${
-                                                    selectedAssignees.includes(assignee.id) ? "bg-zinc-700 text-white" : ""
-                                                }`}
+                                                className={clsx(
+                                                    "text-sm cursor-pointer rounded-sm my-1 p-2",
+                                                    selectedAssignees.includes(assignee.id)
+                                                        ? "bg-zinc-700 text-zinc-100"
+                                                        : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50"
+                                                )}
                                             >
                                                 <div
                                                     onClick={() =>
@@ -412,14 +433,14 @@ function InnerBoardLayout() {
                                 <DropdownMenuTrigger asChild>
                                     <Button
                                         variant="outline"
-                                        className="bg-zinc-800 border-zinc-700 hover:bg-zinc-700 hover:border-zinc-600"
+                                        className="border border-white/40 bg-zinc-850 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:ring-offset-zinc-950 focus-visible:ring-2 focus-visible:ring-zinc-600 focus-visible:ring-offset-2 transition-all"
                                     >
                                         {selectedAuthors.length > 0 ? `${selectedAuthors.length} selected` : "All Authors"}
                                         <ChevronDown className="ml-2 h-4 w-4" />
                                     </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent
-                                    className="my-1 bg-zinc-800 border-zinc-700 text-white"
+                                    className="my-1 bg-gradient-to-br from-zinc-850 to-zinc-900 rounded-lg border border-white/10 text-zinc-100 shadow-xl p-1"
                                     onKeyDown={(e) => e.preventDefault()}
                                 >
                                     <div className="relative p-2">
@@ -430,18 +451,21 @@ function InnerBoardLayout() {
                                             value={authorSearchQuery}
                                             onChange={(e) => setAuthorSearchQuery(e.target.value)}
                                             onKeyDown={(e) => e.stopPropagation()}
-                                            className="pl-8 w-full bg-zinc-800 text-white border-zinc-700 focus:border-white focus:ring-1 focus:ring-white"
+                                            className="pl-8 w-full bg-zinc-900 text-zinc-100 border-zinc-700 placeholder:text-zinc-500 focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                                         />
                                     </div>
-                                    <PreventCloseMenuItem onClick={() => setSelectedAuthors([])} className="hover:bg-zinc-700">
+                                    <PreventCloseMenuItem onClick={() => setSelectedAuthors([])} className="text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50 cursor-pointer rounded-sm p-2">
                                         All Authors
                                     </PreventCloseMenuItem>
                                     {filterBySearch(uniqueAuthors, authorSearchQuery, (author) => author).map((author: string) => (
                                         <PreventCloseMenuItem
                                             key={author}
-                                            className={`my-1 hover:bg-zinc-700 ${
-                                                selectedAuthors.includes(author) ? "bg-zinc-700 text-white" : ""
-                                            }`}
+                                            className={clsx(
+                                                "text-sm cursor-pointer rounded-sm my-1 p-2",
+                                                selectedAuthors.includes(author)
+                                                    ? "bg-zinc-700 text-zinc-100"
+                                                    : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50"
+                                            )}
                                         >
                                             <div
                                                 onClick={() =>
@@ -462,14 +486,14 @@ function InnerBoardLayout() {
                                 <DropdownMenuTrigger asChild>
                                     <Button
                                         variant="outline"
-                                        className="bg-zinc-800 border-zinc-700 hover:bg-zinc-700 hover:border-zinc-600"
+                                        className="border border-white/40 bg-zinc-850 text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:ring-offset-zinc-950 focus-visible:ring-2 focus-visible:ring-zinc-600 focus-visible:ring-offset-2 transition-all"
                                     >
                                         {selectedPriorities.length > 0 ? `${selectedPriorities.length} selected` : "All Priorities"}
                                         <ChevronDown className="ml-2 h-4 w-4" />
                                     </Button>
                                 </DropdownMenuTrigger>
-                                <DropdownMenuContent className="bg-zinc-800 border-zinc-700 text-white">
-                                    <PreventCloseMenuItem onClick={() => setSelectedPriorities([])} className="my-1 hover:bg-zinc-700">
+                                <DropdownMenuContent className="my-1 bg-gradient-to-br from-zinc-850 to-zinc-900 rounded-lg border border-white/10 text-zinc-100 shadow-xl p-1">
+                                    <PreventCloseMenuItem onClick={() => setSelectedPriorities([])} className="text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50 cursor-pointer rounded-sm p-2">
                                         All Priorities
                                     </PreventCloseMenuItem>
                                     {["low", "medium", "high"].map((priority) => (
@@ -480,9 +504,14 @@ function InnerBoardLayout() {
                                                     prev.includes(priority) ? prev.filter((p) => p !== priority) : [...prev, priority],
                                                 )
                                             }
-                                            className={`my-1 hover:bg-zinc-700 ${selectedPriorities.includes(priority) ? "bg-zinc-700 text-white" : ""}`}
+                                            className={clsx(
+                                                "text-sm cursor-pointer rounded-sm my-1 p-2 capitalize",
+                                                selectedPriorities.includes(priority)
+                                                    ? "bg-zinc-700 text-zinc-100"
+                                                    : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50 focus:bg-zinc-800 focus:text-zinc-50"
+                                            )}
                                         >
-                                            <span className="capitalize">{priority}</span>
+                                            {priority}
                                         </PreventCloseMenuItem>
                                     ))}
                                 </DropdownMenuContent>
