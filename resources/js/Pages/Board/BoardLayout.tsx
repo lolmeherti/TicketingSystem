@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useState, useRef } from "react"
+import React, { useEffect, useState, useRef, useMemo } from "react"
 import { usePage, router, Link } from "@inertiajs/react"
 import { DragDropContext } from "react-beautiful-dnd"
 import { Search, ChevronDown, User, LogOut, Settings, Pin, PinOff, ChevronsRight } from "lucide-react"
@@ -44,40 +44,28 @@ function getOpenTaskParam(): string | null {
 }
 
 export function BoardLayout() {
-    const {
-        columns: columnsArray,
-        posts: postsArray,
-        boards,
-        assignees,
-        boardsColumns,
-        priorities,
-        boardTitle,
-        boardId,
-        authUserId,
-        openPostId,
-        dateFrom,
-        dateTo,
-        dateField,
-    } = usePage().props as any
+    const pageProps = usePage().props as any;
 
-    // Cast assignees here if necessary, or rely on BoardProvider type checking
-    const typedAssignees = assignees as Assignee[];
+    // Memoize assignees from pageProps to stabilize the reference
+    const memoizedAssignees = useMemo(() => {
+        return Array.isArray(pageProps.assignees) ? pageProps.assignees : [];
+    }, [pageProps.assignees]);
 
     return (
         <BoardProvider
-            boardId={boardId}
-            columnsArray={columnsArray}
-            postsArray={postsArray}
-            boards={boards}
-            assignees={typedAssignees}
-            boardsColumns={boardsColumns}
-            priorities={priorities}
-            boardTitle={boardTitle}
-            authUserId={authUserId}
-            openPostId={openPostId}
-            dateFrom={dateFrom}
-            dateTo={dateTo}
-            dateField={dateField}
+            boardId={pageProps.boardId}
+            columnsArray={pageProps.columns}
+            postsArray={pageProps.posts}
+            boards={pageProps.boards}
+            assignees={memoizedAssignees}
+            boardsColumns={pageProps.boardsColumns}
+            priorities={pageProps.priorities}
+            boardTitle={pageProps.boardTitle}
+            authUserId={pageProps.authUserId}
+            openPostId={pageProps.openPostId}
+            dateFrom={pageProps.dateFrom}
+            dateTo={pageProps.dateTo}
+            dateField={pageProps.dateField}
         >
             <InnerBoardLayout />
         </BoardProvider>
@@ -240,7 +228,7 @@ function InnerBoardLayout() {
     }
 
     return (
-        <div className="flex h-screen overflow-hidden bg-gradient-to-br from-zinc-950 to-neutral-950 text-zinc-200">
+        <div className="flex h-screen bg-gradient-to-br from-zinc-950 to-neutral-950 text-zinc-200">
             {/* Sidebar */}
             <div
                 onMouseEnter={handleMouseEnterSidebar}
@@ -248,7 +236,7 @@ function InnerBoardLayout() {
                 className={`
                     fixed top-0 left-0 h-full z-30 flex-shrink-0
                     bg-gradient-to-b from-zinc-900 to-zinc-950 border-r border-white/10
-                    transition-transform duration-300 ease-in-out flex flex-col
+                    transition-all duration-300 ease-out flex flex-col
                     ${isSidebarOpen ? "translate-x-0" : "-translate-x-full"}
                     w-60 // Consistent width
                 `}
@@ -351,7 +339,7 @@ function InnerBoardLayout() {
             {/* Main Content Area - Updated padding logic */}
             <div
                 className={`
-                    flex-1 flex flex-col overflow-hidden transition-padding duration-300 ease-in-out overflow-x-auto
+                    flex-1 flex flex-col overflow-x-auto transition-all duration-300 ease-out
                     ${isSidebarOpen ? "pl-60" : "pl-0"} // Padding whenever sidebar is open
                 `}
             >
@@ -600,6 +588,7 @@ function InnerBoardLayout() {
 
                 {isEditDialogOpen && selectedTask && (
                     <PostFormDialog
+                        key={selectedTask.id}
                         boards={boardsColumns}
                         assignees={assignees}
                         priorities={priorities}

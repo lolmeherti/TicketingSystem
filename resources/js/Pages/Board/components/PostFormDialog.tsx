@@ -1,17 +1,16 @@
 "use client"
 
-import React, { useState, useEffect, useCallback } from "react"
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { createPortal } from "react-dom"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
 import { useForm, useWatch } from "react-hook-form"
-import { Inertia } from "@inertiajs/inertia"
 import { Button } from "@/components/ui/button"
-import { ExpandableTipTapTextArea } from "./ExpandableTipTapTextArea"
+import { SimpleEditor } from "@/components/tiptap-templates/simple/simple-editor"
 import { FileBrowser } from "./post-form-dialog-components/file-browser"
 import { WatcherButton } from "./post-form-dialog-components/watcher-button"
 
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription } from "@/components/ui/dialog"
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -26,8 +25,6 @@ import DeleteConfirmationDialog from "@/Pages/Board/components/DeleteConfirmatio
 import ActivityHistory from "@/Pages/Board/components/ActivityHistory"
 import LinkedIssuesSection from "@/Pages/Board/components/LinkedIssues"
 import axios from "axios"
-import { Textarea } from "@/components/ui/textarea"
-import { WatchersSelect } from "./post-form-dialog-components/WatchersSelect"
 import { useBoardContext, type Assignee, type Task, type Board } from "../BoardContext"
 
 interface FileItem {
@@ -42,12 +39,11 @@ const Portal = ({ children }: { children: React.ReactNode }) => {
 const formSchema = z.object({
     title: z.string().min(1, "Title is required"),
     desc: z.string().min(1, "Description is required"),
-    priority: z.string().min(1, "Priority is required"),
+    priority: z.enum(["low", "medium", "high"], { errorMap: () => ({ message: "Priority is required" }) }),
     column: z.string().min(1, "Column is required"),
     assignee_id: z.string().min(1, "Assignee is required"),
     deadline: z.string().nullable(),
     fid_board: z.string().min(1, "Board is required"),
-    post_author: z.string().optional(),
 })
 
 type FormData = z.infer<typeof formSchema>
@@ -73,6 +69,55 @@ const hasPremiumAccess = (premiumLevel: string): boolean => {
     return premiumLevel === "pro" || premiumLevel === "premium"
 }
 
+// Define the Assignee type expected by SimpleEditor locally if not importable
+// This should match the one in SimpleEditor.tsx
+interface SimpleEditorAssignee {
+    id: string;
+    name: string;
+    avatar?: string; // Assuming avatar might be part of the structure from context
+}
+
+const DescriptionPreview = React.memo(({ htmlContent }: { htmlContent: string }) => {
+    // console.log("--- DescriptionPreview RENDER ---");
+    // console.log("DescriptionPreview htmlContent (first 50 chars):", htmlContent?.substring(0, 50) + "...");
+    return (
+        <div
+            className="bg-zinc-800 text-white border border-zinc-700 rounded-md p-4 min-h-[200px] prose prose-invert max-w-none overflow-y-auto overflow-x-hidden description-preview"
+            dangerouslySetInnerHTML={{ __html: htmlContent }}
+            style={{
+                whiteSpace: 'normal',
+                wordBreak: 'break-word',
+                letterSpacing: 'normal',
+                overflowWrap: 'break-word',
+            }}
+        />
+    );
+});
+
+// Add mention styles for preview mode
+const previewStyles = `
+/* Basic mention styling */
+.prose .mention,
+.description-preview .mention {
+    color: #f4f4f5 !important; /* Brighter text (zinc-100) for better contrast */
+    background-color: #27272a;
+    padding: 0.15em 0.4em;
+    border-radius: 0.3em;
+    text-decoration: none;
+    font-weight: 700; /* Changed from 500 to 700 for bold text */
+    display: inline-block;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+    font-size: 0.9em;
+}
+
+/* Ensure mentions stand out in the preview context */
+.bg-zinc-800 .mention,
+.description-preview .mention {
+    background-color: #3f3f46; /* Slightly lighter than container */
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+`;
+
 export function PostFormDialog({
                                    boards = [],
                                    assignees = [],
@@ -82,6 +127,9 @@ export function PostFormDialog({
                                    authUserId,
                                    isPremium,
                                }: PostFormDialogProps) {
+    // console.log("--- PostFormDialog RENDER START ---");
+    // console.log("Task prop:", task ? `ID: ${task.id}` : "null");
+
     const [isDialogOpen, setIsDialogOpen] = useState(!!task)
 
     const [boardSelectOpen, setBoardSelectOpen] = useState(false)
@@ -101,6 +149,9 @@ export function PostFormDialog({
     const [isFileBrowserOpen, setIsFileBrowserOpen] = useState(false)
     const [selectedPRFiles, setSelectedPRFiles] = useState<string[]>([])
 
+    // console.log("Initial isPreview state:", isPreview);
+    // console.log("Initial isExpanded state:", isExpanded);
+
     const { toast } = useToast()
 
     const [originalDescription, setOriginalDescription] = useState("")
@@ -112,27 +163,35 @@ export function PostFormDialog({
     const [generationCount, setGenerationCount] = useState<number | null>(null)
     const [generationCap, setGenerationCap] = useState<number | null>(null)
 
-    const getInitialFormValues = useCallback(() => {
+    const dialogContentRef = useRef<HTMLDivElement>(null); // Ref for DialogContent
+
+    // Add a function to manage focus within the dialog properly
+    const handleDialogInteraction = useCallback(() => {
+        // Don't show focus outline when clicking within the dialog
+        if (dialogContentRef.current) {
+            dialogContentRef.current.style.outline = 'none';
+        }
+    }, []);
+
+    const getInitialFormValues = useCallback((): FormData => {
         return task
             ? {
                 title: task.title || "",
                 desc: task.desc || "",
-                priority: task.priority || "",
+                priority: task.priority || "medium",
                 column: task.column || "",
                 assignee_id: task.assignee_id?.toString() || "",
                 deadline: task.deadline || null,
                 fid_board: task.fid_board?.toString() || "",
-                post_author: task.post_author?.toString() || "",
             }
             : {
                 title: "",
                 desc: "",
-                priority: "",
+                priority: "medium",
                 column: "",
                 assignee_id: "",
                 deadline: null,
                 fid_board: "",
-                post_author: "",
             }
     }, [task]);
 
@@ -140,6 +199,11 @@ export function PostFormDialog({
         resolver: zodResolver(formSchema),
         defaultValues: getInitialFormValues(),
     })
+
+    // console.log("Current form values:", form.getValues());
+    // console.log("Specifically, form.desc:", form.getValues("desc")?.substring(0, 50) + "...");
+
+    const { createTask, updateTask, closeDialog: contextCloseDialog, openDialog: contextOpenDialog } = useBoardContext();
 
     const commentSchema = z.object({
         content: z.string().min(3, "Comment is required and must be longer than 3 characters."),
@@ -189,38 +253,60 @@ export function PostFormDialog({
         }
     }, [task, form, getInitialFormValues]);
 
-    function onSubmit(values: FormData) {
-        if (task) {
-            Inertia.put(`/posts/${task.id}`, values, {
-                onSuccess: () => {
-                    setTimeout(() => {
-                        form.reset(getInitialFormValues())
-                    }, 100)
-                    setIsDialogOpen(false)
-                    onClose && onClose()
-                },
-                onError: (errors) => {
-                    console.error(errors)
-                },
-            })
-        } else {
-            Inertia.post("/posts", values, {
-                onSuccess: () => {
-                    setTimeout(() => {
-                        form.reset(getInitialFormValues())
-                    }, 100)
-                    setIsDialogOpen(false)
-                },
-                onError: (errors) => {
-                    console.error(errors)
-                },
-            })
+    useEffect(() => {
+        if (isDialogOpen) {
+            // Try to focus the dialog content itself when it opens
+            setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 0); 
         }
+    }, [isDialogOpen]);
+
+    async function onSubmit(values: FormData) {
         setIsDescriptionModified(false)
+
+        let submissionSuccessful = false;
+        let submittedTaskData: Task | null = null;
+
+        if (task) {
+            const apiResponse = await updateTask(task.id, values);
+            if (apiResponse) {
+                submissionSuccessful = true;
+                submittedTaskData = apiResponse;
+                toast({
+                    title: "Post Updated",
+                    description: "The post has been successfully updated.",
+                });
+            }
+        } else {
+            const apiResponse = await createTask({ ...values, post_author: authUserId });
+            if (apiResponse) {
+                submissionSuccessful = true;
+                submittedTaskData = apiResponse;
+                toast({
+                    title: "Post Created",
+                    description: "The new post has been successfully created.",
+                });
+            }
+        }
+
+        if (submissionSuccessful && submittedTaskData) {
+            form.reset(getInitialFormValues());
+
+            if (onClose) {
+                onClose();
+            } else {
+                setIsDialogOpen(false);
+            }
+        } else {
+            // console.error("Submission failed, see console/alerts for details.");
+        }
     }
 
     const handleDialogClose = () => {
         setShowDeleteConfirmation(false)
+    }
+
+    const handlePostDeletedSuccessfully = () => {
+        setIsDialogOpen(false);
     }
 
     function onDelete() {
@@ -245,7 +331,7 @@ export function PostFormDialog({
                 }
             }
         } catch (error) {
-            console.error("Error fetching branches:", error)
+            // console.error("Error fetching branches:", error)
             toast({
                 title: "Error",
                 description: "Failed to load branches",
@@ -270,7 +356,7 @@ export function PostFormDialog({
                     setGenerationCap(data.generation_cap)
                 }
             } catch (err) {
-                console.error("Failed to fetch generation count:", err)
+                // console.error("Failed to fetch generation count:", err)
             }
         }
         if (hasPremiumAccess(isPremium)) {
@@ -280,13 +366,10 @@ export function PostFormDialog({
 
     const handleDialogOpenChange = (open: boolean) => {
         if (!open) {
-            document.querySelectorAll('[data-state="open"]').forEach((el) => {
-                ;(el as HTMLElement).blur()
-            })
-            setTimeout(() => {
-                setIsDialogOpen(false)
-                if (onClose) onClose()
-            }, 50)
+            if (onClose) {
+                onClose()
+            }
+            setIsDialogOpen(false)
         } else {
             setIsDialogOpen(true)
         }
@@ -302,7 +385,7 @@ export function PostFormDialog({
                 setIsGeneratingPR(true)
             }
         } catch (err) {
-            console.error("Failed to check queue status:", err)
+            // console.error("Failed to check queue status:", err)
         }
     }, [task, isPremium]);
 
@@ -310,8 +393,25 @@ export function PostFormDialog({
         checkQueueStatus()
     }, [checkQueueStatus])
 
+    const editorAssignees = useMemo(() => {
+        return assignees.map((a: any) => ({ // Use 'any' for input if original type is complex/conflicting
+            id: String(a.id),
+            name: a.name,
+            // ...(a.avatar && { avatar: a.avatar }), // Conditionally spread avatar if it exists
+        })) as SimpleEditorAssignee[];
+    }, [assignees]);
+
+    const handleSelectChange = useCallback((setValue: (value: string) => void, setOpen: (open: boolean) => void) => (value: string) => {
+        setValue(value);
+        setOpen(false);
+        // Single timeout to handle focus restoration
+        setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+    }, []);
+
+    // console.log("--- PostFormDialog RENDER END (before return) ---");
     return (
         <>
+            <style>{previewStyles}</style>
             <Dialog open={isDialogOpen} onOpenChange={handleDialogOpenChange}>
                 {!task && (
                     <DialogTrigger asChild>
@@ -320,11 +420,23 @@ export function PostFormDialog({
                         </Button>
                     </DialogTrigger>
                 )}
-                {isDialogOpen && (
+
                     <DialogContent
-                        className={`bg-gradient-to-b from-zinc-900 to-zinc-950 text-white border border-white/10 transition-all duration-300 ${
+                        ref={dialogContentRef}
+                        tabIndex={-1}
+                        className={`bg-gradient-to-b from-zinc-900 to-zinc-950 text-white border border-white/10 transition-all duration-300 focus:outline-none ${
                             isExpanded ? "sm:max-w-[90vw] w-[90vw] h-[98vh]" : "sm:max-w-[1000px]"
                         }`}
+                        onClick={handleDialogInteraction}
+                        onFocus={handleDialogInteraction}
+                        onInteractOutside={(event) => {
+                            const target = event.target as HTMLElement;
+                            // Check if the click is on or within the mention suggestions list
+                            if (target.closest('.mention-suggestions-list')) {
+                                event.preventDefault(); // Prevent dialog from closing
+                            }
+                        }}
+                        aria-describedby={task ? "post-edit-dialog-description" : "post-create-dialog-description"}
                     >
                         <DialogHeader>
                             <div className="flex items-center w-full">
@@ -376,11 +488,13 @@ export function PostFormDialog({
                                     </div>
                                 )}
                             </div>
+                            <DialogDescription id={task ? "post-edit-dialog-description" : "post-create-dialog-description"} className="sr-only">
+                                {task ? `Dialog to edit details for post number ${task.id}.` : "Dialog to create a new post."}
+                            </DialogDescription>
                         </DialogHeader>
-
-                        <div 
-                            style={{ 
-                                height: isExpanded ? 'calc(98vh - 180px)' : undefined, 
+                        <div
+                            style={{
+                                height: isExpanded ? 'calc(98vh - 180px)' : undefined,
                                 maxHeight: !isExpanded ? 'calc(100vh - 240px)' : undefined,
                                 paddingRight: '1rem'
                             }}
@@ -389,7 +503,7 @@ export function PostFormDialog({
                             <Form {...form}>
                                 <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-8">
                                     <div className="grid grid-cols-[2fr_1fr] gap-6">
-                                        <div className="space-y-8">
+                                        <div className="space-y-8 min-w-0">
                                             <FormField
                                                 control={form.control}
                                                 name="title"
@@ -401,6 +515,7 @@ export function PostFormDialog({
                                                                 placeholder="Enter title"
                                                                 {...field}
                                                                 className="bg-zinc-800 border-zinc-700 text-white placeholder-zinc-400 focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500"
+                                                                onFocus={handleDialogInteraction}
                                                             />
                                                         </FormControl>
                                                         <FormMessage className="text-red-400" />
@@ -434,6 +549,7 @@ export function PostFormDialog({
                                                                                         form.setValue("desc", data.description)
                                                                                         setIsDescriptionModified(true)
                                                                                         setIsPreview(true)
+                                                                                        // console.log("Description optimized, isPreview set to:", true);
                                                                                         toast({
                                                                                             title: "Description optimized",
                                                                                             description: "Updated description has been set, but not saved yet.",
@@ -450,7 +566,7 @@ export function PostFormDialog({
                                                                                         description: "Something went wrong during the optimization.",
                                                                                         variant: "destructive",
                                                                                     })
-                                                                                    console.error(err)
+                                                                                    // console.error(err)
                                                                                 } finally {
                                                                                     setIsOptimizing(false)
                                                                                 }
@@ -531,6 +647,7 @@ export function PostFormDialog({
                                                                                     form.setValue("desc", originalDescription);
                                                                                     setIsDescriptionModified(false);
                                                                                     setIsPreview(true);
+                                                                                    // console.log("Description restored, isPreview set to:", true);
                                                                                     toast({
                                                                                         title: "Description restored",
                                                                                         description: "Original description has been restored.",
@@ -580,7 +697,7 @@ export function PostFormDialog({
                                                                                         })
                                                                                     }
                                                                                 } catch (error: any) {
-                                                                                    console.error("Error generating PR files:", error)
+                                                                                    // console.error("Error generating PR files:", error)
                                                                                     toast({
                                                                                         title: "Error",
                                                                                         description: axios.isAxiosError(error) ? error.response?.data?.error : error.message || "Failed to generate PR files",
@@ -664,6 +781,7 @@ export function PostFormDialog({
                                                                         e.preventDefault()
                                                                         e.stopPropagation()
                                                                         setIsPreview(!isPreview)
+                                                                        // console.log("Toggled isPreview to:", !isPreview);
                                                                     }}
                                                                     className="border border-white/10 bg-transparent text-zinc-300 hover:bg-amber-800/30 hover:text-amber-200 hover:ring-1 hover:ring-amber-500/50 rounded-md px-2.5 py-0.5 text-xs flex items-center gap-1 transition-all focus-visible:ring-offset-zinc-950 focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2"
                                                                     title={isPreview ? "Edit" : "Preview"}
@@ -674,24 +792,28 @@ export function PostFormDialog({
                                                             </div>
                                                         </div>
                                                         <FormControl>
-                                                            <ExpandableTipTapTextArea
-                                                                value={field.value}
-                                                                onChange={(value) => {
-                                                                    field.onChange(value)
-                                                                    if (value !== getInitialFormValues().desc) {
-                                                                        setIsDescriptionModified(true)
-                                                                    }
-                                                                }}
-                                                                className="bg-zinc-700 text-white border border-zinc-600 rounded-md focus-within:border-white focus-within:ring-1 focus-within:ring-white"
-                                                                isPreview={isPreview}
-                                                            />
+                                                            {isPreview ? (
+                                                                <DescriptionPreview htmlContent={field.value} />
+                                                            ) : (
+                                                                <SimpleEditor
+                                                                    value={field.value}
+                                                                    onChange={(value) => {
+                                                                        field.onChange(value)
+                                                                        if (value !== getInitialFormValues().desc) {
+                                                                            setIsDescriptionModified(true)
+                                                                        }
+                                                                    }}
+                                                                    assignees={editorAssignees}
+                                                                    className="p-4"
+                                                                />
+                                                            )}
                                                         </FormControl>
                                                         <FormMessage className="text-red-400" />
                                                     </FormItem>
                                                 )}
                                             />
                                         </div>
-                                        <div className="space-y-4">
+                                        <div className="space-y-4 min-w-[200px]">
                                             <FormField
                                                 control={form.control}
                                                 name="fid_board"
@@ -700,21 +822,23 @@ export function PostFormDialog({
                                                         <FormLabel className="text-white">Board</FormLabel>
                                                         <Select
                                                             open={boardSelectOpen}
-                                                            onOpenChange={setBoardSelectOpen}
-                                                            onValueChange={(value) => {
-                                                                field.onChange(value)
-                                                                setBoardSelectOpen(false)
+                                                            onOpenChange={(open) => {
+                                                                setBoardSelectOpen(open);
+                                                                if (!open) {
+                                                                    setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+                                                                }
                                                             }}
+                                                            onValueChange={handleSelectChange(field.onChange, setBoardSelectOpen)}
                                                             value={field.value || ""}
                                                         >
                                                             <FormControl>
-                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500">
+                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:outline-none focus:ring-0">
                                                                     <SelectValue placeholder="Select board" />
                                                                 </SelectTrigger>
                                                             </FormControl>
                                                             <SelectContent className="bg-zinc-800 text-white border-zinc-700">
                                                                 {boards.map((board) => (
-                                                                    <SelectItem key={board.id} value={board.id.toString()} className="hover:bg-zinc-700">
+                                                                    <SelectItem key={board.id} value={board.id.toString()} className="focus:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-700">
                                                                         {board.title}
                                                                     </SelectItem>
                                                                 ))}
@@ -732,22 +856,28 @@ export function PostFormDialog({
                                                         <FormLabel className="text-white">Column</FormLabel>
                                                         <Select
                                                             open={columnSelectOpen}
-                                                            onOpenChange={setColumnSelectOpen}
-                                                            onValueChange={(value) => {
-                                                                field.onChange(value)
-                                                                setColumnSelectOpen(false)
+                                                            onOpenChange={(open) => {
+                                                                setColumnSelectOpen(open);
+                                                                if (!open) {
+                                                                    setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+                                                                }
                                                             }}
+                                                            onValueChange={handleSelectChange(field.onChange, setColumnSelectOpen)}
                                                             value={field.value || ""}
                                                             disabled={!availableColumns.length}
                                                         >
                                                             <FormControl>
-                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500">
+                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:outline-none focus:ring-0">
                                                                     <SelectValue placeholder={availableColumns.length ? "Select column" : "Select a board first"} />
                                                                 </SelectTrigger>
                                                             </FormControl>
                                                             <SelectContent className="bg-zinc-800 text-white border-zinc-700">
-                                                                {availableColumns.map((col, idx) => (
-                                                                    <SelectItem key={idx} value={col} className="hover:bg-zinc-700">
+                                                                {availableColumns.map((col) => (
+                                                                    <SelectItem
+                                                                        key={col}
+                                                                        value={col}
+                                                                        className="hover:bg-zinc-700 focus:bg-zinc-700"
+                                                                    >
                                                                         {col}
                                                                     </SelectItem>
                                                                 ))}
@@ -765,21 +895,27 @@ export function PostFormDialog({
                                                         <FormLabel className="text-white">Priority</FormLabel>
                                                         <Select
                                                             open={prioritySelectOpen}
-                                                            onOpenChange={setPrioritySelectOpen}
-                                                            onValueChange={(value) => {
-                                                                field.onChange(value)
-                                                                setPrioritySelectOpen(false)
+                                                            onOpenChange={(open) => {
+                                                                setPrioritySelectOpen(open);
+                                                                if (!open) {
+                                                                    setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+                                                                }
                                                             }}
+                                                            onValueChange={handleSelectChange(field.onChange, setPrioritySelectOpen)}
                                                             value={field.value}
                                                         >
                                                             <FormControl>
-                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500">
+                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:outline-none focus:ring-0">
                                                                     <SelectValue placeholder="Select priority" />
                                                                 </SelectTrigger>
                                                             </FormControl>
                                                             <SelectContent className="bg-zinc-800 text-white border-zinc-700">
                                                                 {priorities.map((priority) => (
-                                                                    <SelectItem key={priority} value={priority} className="hover:bg-zinc-700">
+                                                                    <SelectItem
+                                                                        key={priority}
+                                                                        value={priority}
+                                                                        className="focus:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-700"
+                                                                    >
                                                                         {priority}
                                                                     </SelectItem>
                                                                 ))}
@@ -807,21 +943,23 @@ export function PostFormDialog({
                                                         <FormLabel className="text-white">Assignee</FormLabel>
                                                         <Select
                                                             open={assigneeSelectOpen}
-                                                            onOpenChange={setAssigneeSelectOpen}
-                                                            onValueChange={(value) => {
-                                                                field.onChange(value)
-                                                                setAssigneeSelectOpen(false)
+                                                            onOpenChange={(open) => {
+                                                                setAssigneeSelectOpen(open);
+                                                                if (!open) {
+                                                                    setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+                                                                }
                                                             }}
+                                                            onValueChange={handleSelectChange(field.onChange, setAssigneeSelectOpen)}
                                                             value={field.value || ""}
                                                         >
                                                             <FormControl>
-                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500">
+                                                                <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:outline-none focus:ring-0">
                                                                     <SelectValue placeholder="Select assignee" />
                                                                 </SelectTrigger>
                                                             </FormControl>
                                                             <SelectContent className="bg-zinc-800 text-white border-zinc-700">
                                                                 {assignees.map((assignee) => (
-                                                                    <SelectItem key={assignee.id} value={assignee.id.toString()} className="hover:bg-zinc-700">
+                                                                    <SelectItem key={assignee.id} value={assignee.id.toString()} className="focus:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-700">
                                                                         {assignee.name}
                                                                     </SelectItem>
                                                                 ))}
@@ -839,13 +977,21 @@ export function PostFormDialog({
                                                     return (
                                                         <FormItem className="flex flex-col mt-2">
                                                             <FormLabel className="text-white">Deadline</FormLabel>
-                                                            <Popover open={deadlinePopoverOpen} onOpenChange={setDeadlinePopoverOpen}>
+                                                            <Popover 
+                                                                open={deadlinePopoverOpen} 
+                                                                onOpenChange={(open) => {
+                                                                    setDeadlinePopoverOpen(open);
+                                                                    if (!open) {
+                                                                        setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 10);
+                                                                    }
+                                                                }}
+                                                            >
                                                                 <PopoverTrigger asChild>
                                                                     <FormControl>
                                                                         <Button
                                                                             variant="outline"
                                                                             className={cn(
-                                                                                "w-full pl-3 text-left font-normal bg-zinc-800 border-zinc-700 text-white focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500",
+                                                                                "w-full pl-3 text-left font-normal bg-zinc-800 border-zinc-700 text-white focus:outline-none focus:ring-0 focus:border-zinc-500",
                                                                                 !field.value && "text-muted-foreground",
                                                                             )}
                                                                         >
@@ -868,7 +1014,8 @@ export function PostFormDialog({
                                                                                 selected={dateValue || undefined}
                                                                                 onSelect={(date) => {
                                                                                     field.onChange(date ? format(date, "yyyy-MM-dd") : null);
-                                                                                    setDeadlinePopoverOpen(false)
+                                                                                    setTimeout(() => setDeadlinePopoverOpen(false), 0);
+                                                                                    setTimeout(() => dialogContentRef.current?.focus({ preventScroll: true }), 0);
                                                                                 }}
                                                                                 disabled={(date) => date < new Date(new Date().setHours(0,0,0,0)) || date < new Date("1900-01-01")}
                                                                                 initialFocus
@@ -1011,9 +1158,15 @@ export function PostFormDialog({
                             </Button>
                         </div>
                     </DialogContent>
-                )}
+
             </Dialog>
-            {showDeleteConfirmation && <DeleteConfirmationDialog id={task?.id ?? ""} type="Post" isOpen={true} onClose={handleDialogClose} />}
+            {showDeleteConfirmation && <DeleteConfirmationDialog
+                id={task?.id ?? ""}
+                type="Post"
+                isOpen={true}
+                onClose={handleDialogClose}
+                onSuccessfulDelete={handlePostDeletedSuccessfully}
+            />}
             {isFileBrowserOpen && (
                 <FileBrowser
                     isOpen={isFileBrowserOpen}
@@ -1022,7 +1175,7 @@ export function PostFormDialog({
                     onFilesSelected={async (files) => {
                         setSelectedPRFiles(files)
                         setIsFileBrowserOpen(false)
-                        
+
                         if (!task || !task.id) {
                             toast({
                                 title: "Error",
@@ -1054,7 +1207,7 @@ export function PostFormDialog({
                                     title: "Queued successfully!",
                                     description: data.message,
                                 })
-                                setGenerationCount((generationCount ?? 1) - 1) 
+                                setGenerationCount((generationCount ?? 1) - 1)
                                 await fetchBranches()
                             } else {
                                 toast({
