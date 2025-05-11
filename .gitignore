@@ -6,3 +6,5 @@
 /vendor
 .env
 /premium-addons
+/public/images
+/public\images

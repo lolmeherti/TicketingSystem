@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react"
 import { router } from "@inertiajs/react"
 import type { DropResult } from "react-beautiful-dnd"
+import { isAxiosError } from 'axios';
 
 export interface Board {
     id: string
@@ -247,52 +248,31 @@ export function BoardProvider({
     }, [columnsArray, postsArray, memoizedAssignees])
 
     useEffect(() => {
-        fetch("/premium/status", {
-            headers: {
-                "X-Requested-With": "XMLHttpRequest",
-            },
-            credentials: "same-origin",
-        })
-            .then((res) => res.json())
-            .then((data) => {
+        window.axios.get("/premium/status")
+            .then((response) => {
+                const data = response.data; // Axios wraps response in .data
                 if (typeof data?.data?.isPremium === "string") {
-                    setIsPremium(data.data.isPremium)
+                    setIsPremium(data.data.isPremium);
                 }
             })
+            .catch(error => {
+                console.error("Error fetching premium status:", error);
+                // Optionally set a default or handle the error in the UI
+                // setIsPremium("standard"); // Example: default to standard on error
+            });
     }, [])
 
     const createTask = useCallback(async (taskData: Omit<Task, "id" | "watchers" | "comments" | "history" | "linked_issues" | "created_at" | "updated_at" | "assignee" | "pinned" | "had_branch" | "deadline_color"> & { fid_board: string | number }): Promise<Task | null> => {
         try {
-            const response = await fetch("/posts", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "X-Requested-With": "XMLHttpRequest",
-                    "X-CSRF-TOKEN": document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "",
-                },
-                body: JSON.stringify(taskData),
-                credentials: "same-origin",
-            })
+            const response = await window.axios.post("/posts", taskData);
 
-            if (!response.ok) {
-                const errorData = await response.json()
-                console.error("Error creating task:", errorData)
-                // Here you could set an error message to display in the UI
-                alert(`Error creating task: ${errorData.message || response.statusText}`)
-                return null
-            }
+            const { post: newPostData, message } = response.data;
 
-            const { post: newPostData, message } = await response.json()
-            // alert(message) // Or use a toast notification
-
-            // Reconstruct task for local state, similar to initial hydration
-            const { post_author: inputAuthorId } = taskData; // taskData is the input to createTask
             const assigneeIdNum = parseInt(newPostData.assignee_id, 10)
             const assigneeName = memoizedAssignees.find(a => a.id === assigneeIdNum)?.name || 'Unassigned'
             const taskPriority = newPostData.priority === 'med' ? 'medium' : newPostData.priority
 
             const newTask: Task = {
-                // Base data from server response
                 id: newPostData.id.toString(),
                 title: newPostData.title,
                 desc: newPostData.desc,
@@ -305,14 +285,12 @@ export function BoardProvider({
                 pinned: newPostData.pinned,
                 had_branch: newPostData.had_branch,
                 deadline_color: newPostData.deadline_color,
-                // Explicitly set fields
-                post_author: inputAuthorId, // Use the author ID that was submitted
-                assignee: { name: assigneeName }, // Resolved assignee name
-                priority: taskPriority, // Normalized priority
-                // Ensure related data arrays are initialized
+                post_author: newPostData.post_author,
+                assignee: { name: assigneeName },
+                priority: taskPriority,
                 watchers: newPostData.watchers || [],
                 comments: newPostData.comments || [],
-                history: newPostData.history || {}, // Or newPostData.history if server sends full history object
+                history: newPostData.history || {},
                 linked_issues: newPostData.linked_issues || [],
             }
 
@@ -341,124 +319,131 @@ export function BoardProvider({
 
             return newTask
         } catch (error) {
-            console.error("Network error creating task:", error)
-            alert("Network error creating task. Please try again.")
+            console.error("Error creating task:", error)
+            let errorMessage = "Error creating task. Please try again.";
+            if (isAxiosError(error) && error.response && error.response.data && typeof error.response.data.message === 'string') {
+                errorMessage = `Error creating task: ${error.response.data.message}`;
+            } else if (error instanceof Error) {
+                errorMessage = `Error creating task: ${error.message}`;
+            }
+            alert(errorMessage);
             return null
         }
     }, [memoizedAssignees])
 
     const updateTask = useCallback(async (taskId: string, taskData: Partial<Omit<Task, "id" | "watchers" | "comments" | "history" | "linked_issues" | "created_at" | "updated_at" | "assignee" | "pinned" | "had_branch" | "deadline_color"> & { fid_board: string | number }>): Promise<Task | null> => {
         try {
-            const response = await fetch(`/posts/${taskId}`, {
-                method: "PUT", // Or PATCH if your backend supports it
-                headers: {
-                    "Content-Type": "application/json",
-                    "X-Requested-With": "XMLHttpRequest",
-                    "X-CSRF-TOKEN": document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "",
-                },
-                body: JSON.stringify(taskData),
-                credentials: "same-origin",
-            })
+            const response = await window.axios.put(`/posts/${taskId}`, taskData);
 
-            if (!response.ok) {
-                const errorData = await response.json()
-                console.error("Error updating task:", errorData)
-                alert(`Error updating task: ${errorData.message || response.statusText}`)
-                return null
+            const { post: updatedPostData, message } = response.data;
+            // console.log(message); // Optional: for toast notification or debugging
+
+            // Get the task's state *before* this update operation from the existing state.
+            const taskAsItWasInState = tasks[taskId];
+            if (!taskAsItWasInState) {
+                console.error("Task to update not found in current state:", taskId);
+                // Potentially alert the user or handle this more gracefully
+                alert("Error: The task you tried to update was not found. Please refresh.");
+                return null;
             }
 
-            const { post: updatedPostData, message } = await response.json()
-            // alert(message) // Or use a toast notification
+            const assigneeIdNum = parseInt(updatedPostData.assignee_id, 10);
+            const assigneeName = memoizedAssignees.find(a => a.id === assigneeIdNum)?.name || 'Unassigned';
+            const taskPriority = updatedPostData.priority === 'med' ? 'medium' : updatedPostData.priority;
 
-            const assigneeIdNum = parseInt(updatedPostData.assignee_id, 10)
-            const assigneeName = memoizedAssignees.find(a => a.id === assigneeIdNum)?.name || 'Unassigned'
-            const taskPriority = updatedPostData.priority === 'med' ? 'medium' : updatedPostData.priority
-
-            const updatedTask: Task = {
-                ...tasks[taskId], // Preserve existing fields not returned by API if any
-                ...updatedPostData,
-                id: updatedPostData.id.toString(),
-                assignee: { name: assigneeName },
-                priority: taskPriority,
-                 // Assuming backend might send these or they are updated separately
-                watchers: updatedPostData.watchers || tasks[taskId]?.watchers || [],
-                comments: updatedPostData.comments || tasks[taskId]?.comments || [],
-                history: updatedPostData.history || tasks[taskId]?.history || {},
-                linked_issues: updatedPostData.linked_issues || tasks[taskId]?.linked_issues || [],
-            }
+            // Construct the fully updated task object
+            const taskWithServerUpdates: Task = {
+                ...taskAsItWasInState, // Start with the task's current client-side state (has all fields)
+                ...updatedPostData,    // Override with fields from the server response
+                id: updatedPostData.id.toString(), // Ensure ID is a string from server data
+                assignee: { name: assigneeName },  // Add resolved assignee name
+                priority: taskPriority,           // Add normalized priority
+                // Ensure related data arrays are initialized or correctly merged from server data or preserved
+                watchers: updatedPostData.watchers || taskAsItWasInState.watchers || [],
+                comments: updatedPostData.comments || taskAsItWasInState.comments || [],
+                history: updatedPostData.history || taskAsItWasInState.history || {},
+                linked_issues: updatedPostData.linked_issues || taskAsItWasInState.linked_issues || [],
+            };
 
             setTasks(prevTasks => ({
                 ...prevTasks,
-                [updatedTask.id]: updatedTask,
-            }))
+                [taskWithServerUpdates.id]: taskWithServerUpdates,
+            }));
             
-            // Handle column change if taskData included a new column
-            const oldColumnId = tasks[taskId]?.column?.toString();
-            const newColumnId = updatedTask.column?.toString();
+            const originalBoardId = taskAsItWasInState.fid_board?.toString();
+            const newBoardId = taskWithServerUpdates.fid_board?.toString();
+            const originalColumnId = taskAsItWasInState.column?.toString();
+            const newColumnId = taskWithServerUpdates.column?.toString();
 
-            if (oldColumnId && newColumnId && oldColumnId !== newColumnId) {
+            // Update columns state if board or column has changed
+            if (originalBoardId && newBoardId && originalColumnId && newColumnId && 
+                (originalBoardId !== newBoardId || originalColumnId !== newColumnId)) {
                 setColumns(prevColumns => {
                     const newCols = { ...prevColumns };
-                    // Remove from old column
-                    if (newCols[oldColumnId]) {
-                        newCols[oldColumnId] = {
-                            ...newCols[oldColumnId],
-                            taskIds: newCols[oldColumnId].taskIds.filter(id => id !== updatedTask.id)
-                        };
+
+                    // If the board ID has changed
+                    if (originalBoardId !== newBoardId) {
+                        // Remove the task from its original column in the original board's state
+                        if (newCols[originalColumnId] && newCols[originalColumnId].taskIds.includes(taskWithServerUpdates.id)) {
+                            newCols[originalColumnId] = {
+                                ...newCols[originalColumnId],
+                                taskIds: newCols[originalColumnId].taskIds.filter(id => id !== taskWithServerUpdates.id)
+                            };
+                        }
+                        // The task will appear on the new board when that board data is loaded.
+                        // No need to add it to a column here if the board context itself will change (e.g., user navigates to new board).
                     }
-                    // Add to new column
-                    if (newCols[newColumnId]) {
-                         // Avoid duplicates, ensure it's added if not present
-                        const taskIdsSet = new Set(newCols[newColumnId].taskIds);
-                        taskIdsSet.add(updatedTask.id);
-                        newCols[newColumnId] = {
-                            ...newCols[newColumnId],
-                            taskIds: Array.from(taskIdsSet)
-                        };
-                    } else { // If new column somehow doesn't exist (should not happen)
-                        newCols[newColumnId] = { id: newColumnId, title: newColumnId /* or fetch title */, taskIds: [updatedTask.id] };
+                    // Else, if the board is the same BUT the column ID has changed
+                    else if (originalColumnId !== newColumnId) {
+                        // Remove from old column
+                        if (newCols[originalColumnId]) {
+                            newCols[originalColumnId] = {
+                                ...newCols[originalColumnId],
+                                taskIds: newCols[originalColumnId].taskIds.filter(id => id !== taskWithServerUpdates.id)
+                            };
+                        }
+                        // Add to new column
+                        if (newCols[newColumnId]) {
+                            const taskIdsSet = new Set(newCols[newColumnId].taskIds);
+                            taskIdsSet.add(taskWithServerUpdates.id);
+                            newCols[newColumnId] = {
+                                ...newCols[newColumnId],
+                                taskIds: Array.from(taskIdsSet)
+                            };
+                        } else {
+                            // This case implies the newColumnId isn't part of the current board's known columns.
+                            // This should ideally not happen if data is consistent.
+                            console.warn(`New column ${newColumnId} not found for current board. Creating it locally.`);
+                            newCols[newColumnId] = { id: newColumnId, title: newColumnId /* Consider fetching actual title if necessary */, taskIds: [taskWithServerUpdates.id] };
+                        }
                     }
                     return newCols;
                 });
             }
 
-
-            // If the updated task is the one currently selected in a dialog, update that too
-            if (selectedTask && selectedTask.id === updatedTask.id) {
-                setSelectedTask(updatedTask)
+            if (selectedTask && selectedTask.id === taskWithServerUpdates.id) {
+                setSelectedTask(taskWithServerUpdates);
             }
             
-            // Optionally, close any dialogs
-            // closeDialog(); // If an edit dialog is open and you want to close on save
-
-            return updatedTask
+            return taskWithServerUpdates;
         } catch (error) {
-            console.error("Network error updating task:", error)
-            alert("Network error updating task. Please try again.")
-            return null
+            console.error("Error updating task:", error);
+            let errorMessage = "Network error updating task. Please try again.";
+            if (isAxiosError(error) && error.response && error.response.data && typeof error.response.data.message === 'string') {
+                errorMessage = `Error updating task: ${error.response.data.message}`;
+            } else if (error instanceof Error) {
+                errorMessage = `Error updating task: ${error.message}`;
+            }
+            alert(errorMessage);
+            return null;
         }
-    }, [tasks, memoizedAssignees, selectedTask])
+    }, [tasks, memoizedAssignees, selectedTask]);
 
     const deleteTask = useCallback(async (taskId: string): Promise<{deleted_post_id: string; board_id: string} | null> => {
         try {
-            const response = await fetch(`/posts/${taskId}`, {
-                method: "DELETE",
-                headers: {
-                    "X-Requested-With": "XMLHttpRequest",
-                    "X-CSRF-TOKEN": document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "",
-                },
-                credentials: "same-origin",
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({})); // Catch if body is not JSON
-                console.error("Error deleting task:", errorData);
-                alert(`Error deleting task: ${errorData.message || response.statusText}`);
-                return null;
-            }
-
-            const { deleted_post_id, board_id, message } = await response.json();
-            // alert(message); // Or use a toast notification
+            const response = await window.axios.delete(`/posts/${taskId}`);
+            const { deleted_post_id, board_id, message } = response.data; // Axios puts data in response.data
+            // console.log(message); // Optional: for toast notification or debugging
 
             setTasks(prevTasks => {
                 const newTasks = { ...prevTasks };
@@ -485,8 +470,16 @@ export function BoardProvider({
 
             return { deleted_post_id, board_id };
         } catch (error) {
-            console.error("Network error deleting task:", error);
-            alert("Network error deleting task. Please try again.");
+            console.error("Error deleting task:", error); // Changed from "Network error deleting task:"
+            let errorMessage = "Error deleting task. Please try again.";
+            if (isAxiosError(error) && error.response && error.response.data && typeof error.response.data.message === 'string') {
+                errorMessage = `Error deleting task: ${error.response.data.message}`;
+            } else if (isAxiosError(error) && error.response) {
+                errorMessage = `Error deleting task: ${error.response.statusText}`;
+            } else if (error instanceof Error) {
+                errorMessage = `Error deleting task: ${error.message}`;
+            }
+            alert(errorMessage);
             return null;
         }
     }, [selectedTask]);
@@ -524,6 +517,7 @@ export function BoardProvider({
             return
         }
 
+        // Optimistically update local state
         setTasks((prevTasks) => ({
             ...prevTasks,
             [draggableId]: {
@@ -533,10 +527,17 @@ export function BoardProvider({
         }))
 
         setColumns((prevColumns) => {
-            const currentTasks = tasks;
+            const currentTasks = tasks; // Use tasks from the closure of onDragEnd
 
             const sourceColumn = prevColumns[source.droppableId];
             const finishColumn = prevColumns[destination.droppableId];
+
+            // Ensure columns exist
+            if (!sourceColumn || !finishColumn) {
+                console.error("Source or destination column not found in onDragEnd");
+                // Optionally, revert optimistic update here or handle error appropriately
+                return prevColumns;
+            }
 
             const sourceStateTaskIds = Array.from(sourceColumn.taskIds);
             const destStateTaskIds =
@@ -552,14 +553,15 @@ export function BoardProvider({
 
             sourceStateTaskIds.splice(removalIndex, 1);
 
+            // Correctly map task objects for sorting, ensuring tasks exist
             const destTaskObjects = prevColumns[destination.droppableId].taskIds
-                 .map(tid => currentTasks[tid])
-                 .filter(task => !!task);
+                 .map(tid => currentTasks[tid]) // Use tasks from closure
+                 .filter(task => !!task); // Filter out undefined tasks if any
 
             const sortedDestTaskObjects = [...destTaskObjects].sort((a, b) => {
                 if (a.pinned === 1 && b.pinned !== 1) return -1;
                 if (a.pinned !== 1 && b.pinned === 1) return 1;
-                return 0;
+                return 0; // Keep original order for same pinned status or if neither is pinned
             });
 
             const sortedDestTaskIds = sortedDestTaskObjects.map(t => t.id);
@@ -571,14 +573,16 @@ export function BoardProvider({
                 insertionIndex = destStateTaskIds.findIndex(id => id === targetItemId);
                 if (insertionIndex === -1) {
                     // console.warn("Target item for insertion not found in destination state, adding to end.");
-                    insertionIndex = destStateTaskIds.length;
+                    insertionIndex = destStateTaskIds.length; // Fallback: Add to the end
                 }
             } else {
-                insertionIndex = destStateTaskIds.length;
+                insertionIndex = destStateTaskIds.length; // No target item, add to the end
             }
 
-            const finalDestTaskIds = (source.droppableId === destination.droppableId) ? sourceStateTaskIds : destStateTaskIds;
+            // Use a fresh array for splicing if it's a different column
+            const finalDestTaskIds = (source.droppableId === destination.droppableId) ? sourceStateTaskIds : [...destStateTaskIds];
             finalDestTaskIds.splice(insertionIndex, 0, draggableId);
+
 
             if (source.droppableId === destination.droppableId) {
                 return {
@@ -593,38 +597,34 @@ export function BoardProvider({
                     ...prevColumns,
                     [source.droppableId]: {
                         ...sourceColumn,
-                        taskIds: sourceStateTaskIds,
+                        taskIds: sourceStateTaskIds, // Only tasks remaining after removal
                     },
                     [destination.droppableId]: {
                         ...finishColumn,
-                        taskIds: finalDestTaskIds,
+                        taskIds: finalDestTaskIds, // Tasks including the newly added one
                     },
                 };
             }
         })
 
-        fetch(`/move/${draggableId}`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-            },
-            body: JSON.stringify({
-                _token: document.querySelector('meta[name="csrf-token"]')?.getAttribute("content"),
-                _method: "POST",
-                column: destination.droppableId,
-            }),
-            credentials: "same-origin",
+        // API call to update the backend
+        window.axios.post(`/move/${draggableId}`, {
+            column: destination.droppableId,
         })
-            .then((response) => {
-                if (!response.ok) {
-                    throw new Error(`Network response was not ok: ${response.status}`)
-                }
-            })
-            .catch((error) => {
-                // console.error("Error during fetch:", error)
-            })
-    }, [tasks])
+        .then((response) => {
+            // Optional: handle successful response, e.g., show a toast
+            // console.log("Move successful:", response.data);
+        })
+        .catch((error) => {
+            console.error("Error during task move:", error);
+            // Revert optimistic update on error
+            // This part can be complex and depends on how you want to handle rollback
+            // For simplicity, we're logging the error. A more robust solution
+            // would involve resetting tasks and columns to their state before this onDragEnd call.
+            // Consider fetching fresh data or implementing a more detailed rollback.
+            alert("Failed to move task. Please refresh the page.");
+        });
+    }, [tasks]) // Added tasks to dependency array as it's used in setColumns updater
 
     /**
      * Close the PostFormDialog
@@ -708,6 +708,7 @@ export function BoardProvider({
     }, [])
 
     const pinTask = useCallback((taskId: string, isPinned: boolean) => {
+        // Optimistic UI update
         setTasks((prevTasks) => {
             const task = prevTasks[taskId]
             if (!task) return prevTasks
@@ -721,39 +722,32 @@ export function BoardProvider({
             }
         })
 
-        fetch(`/pin/${taskId}`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-            },
-            body: JSON.stringify({
-                _token: document.querySelector('meta[name="csrf-token"]')?.getAttribute("content"),
-                _method: "POST",
-                pinned: isPinned ? 1 : 0,
-            }),
-            credentials: "same-origin",
+        // API call
+        window.axios.post(`/pin/${taskId}`, {
+            pinned: isPinned ? 1 : 0,
         })
-            .then((response) => {
-                if (!response.ok) {
-                    throw new Error(`Network response was not ok: ${response.status}`)
+        .then((response) => {
+            // Optional: Handle successful response
+            // console.log("Pin successful:", response.data);
+        })
+        .catch((error) => {
+            console.error("Error during pin operation:", error);
+            // Revert optimistic update on error
+            setTasks((prevTasks) => {
+                const task = prevTasks[taskId]
+                if (!task) return prevTasks // Should ideally not happen if task existed before
+
+                // Revert to the opposite pinned state
+                return {
+                    ...prevTasks,
+                    [taskId]: {
+                        ...task,
+                        pinned: isPinned ? 0 : 1, // Revert the change
+                    },
                 }
             })
-            .catch((error) => {
-                // console.error("Error during pin operation:", error)
-                setTasks((prevTasks) => {
-                    const task = prevTasks[taskId]
-                    if (!task) return prevTasks
-
-                    return {
-                        ...prevTasks,
-                        [taskId]: {
-                            ...task,
-                            pinned: isPinned ? 0 : 1,
-                        },
-                    }
-                })
-            })
+            alert("Failed to update pin status. Please try again.");
+        })
     }, [])
 
     return (
