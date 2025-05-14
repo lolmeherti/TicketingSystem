@@ -4,6 +4,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { router } from "@inertiajs/react"
 import type { DropResult } from "react-beautiful-dnd"
 import { isAxiosError } from 'axios';
+import StateMachine from "@/utils/state-machine";
+
 
 export interface Board {
     id: string
@@ -248,6 +250,80 @@ export function BoardProvider({
     }, [columnsArray, postsArray, memoizedAssignees])
 
     useEffect(() => {
+        const unsubscribe = StateMachine.define("CardMoved", ({ post_id, new_column_id, title, desc, deadline, pinned, priority, assignee_id, assignee_name }) => {
+            const taskId = String(post_id);
+            const eventTargetColumnId = String(new_column_id); // Column ID from the event
+
+            // First, update the task's own data, including its intended column
+            setTasks(prevTasks => {
+                const task = prevTasks[taskId];
+                if (!task) return prevTasks; // Task not found, do nothing
+                return {
+                    ...prevTasks,
+                    [taskId]: {
+                        ...task,
+                        column: eventTargetColumnId, // Update task's own column property
+                        title: title,
+                        desc: desc, // Update description
+                        deadline: deadline,
+                        pinned: pinned,
+                        priority: priority as Task["priority"],
+                        assignee_id: String(assignee_id),
+                        assignee: { name: assignee_name }
+                    }
+                };
+            });
+
+            // Then, update the columns structure if the task actually moved
+            // or needs to be placed correctly if it was somehow not in any column list.
+            setColumns(prevColumns => {
+                let currentColumnIdOfTaskInStructure: string | null = null;
+                for (const colId in prevColumns) {
+                    if (prevColumns[colId].taskIds.includes(taskId)) {
+                        currentColumnIdOfTaskInStructure = colId;
+                        break;
+                    }
+                }
+
+                if (currentColumnIdOfTaskInStructure !== eventTargetColumnId) {
+                    const newColumnsState = { ...prevColumns };
+
+                    if (currentColumnIdOfTaskInStructure && newColumnsState[currentColumnIdOfTaskInStructure]) {
+                        newColumnsState[currentColumnIdOfTaskInStructure] = {
+                            ...newColumnsState[currentColumnIdOfTaskInStructure],
+                            taskIds: newColumnsState[currentColumnIdOfTaskInStructure].taskIds.filter(id => id !== taskId)
+                        };
+                    }
+
+                    if (eventTargetColumnId) { 
+                        if (!newColumnsState[eventTargetColumnId]) {
+                            newColumnsState[eventTargetColumnId] = {
+                                id: eventTargetColumnId,
+                                title: eventTargetColumnId, 
+                                taskIds: [taskId]
+                            };
+                        } else {
+                            if (!newColumnsState[eventTargetColumnId].taskIds.includes(taskId)) {
+                                newColumnsState[eventTargetColumnId] = {
+                                    ...newColumnsState[eventTargetColumnId],
+                                    taskIds: [...newColumnsState[eventTargetColumnId].taskIds, taskId]
+                                };
+                            }
+                        }
+                    }
+                    return newColumnsState; 
+                }
+                return prevColumns;
+            });
+        });
+
+        // Cleanup: unregister only this "CardMoved" handler
+        return () => {
+            unsubscribe();
+        };
+    }, [memoizedAssignees]);
+
+    useEffect(() => {
         window.axios.get("/premium/status")
             .then((response) => {
                 const data = response.data; // Axios wraps response in .data
@@ -335,7 +411,7 @@ export function BoardProvider({
         try {
             const response = await window.axios.put(`/posts/${taskId}`, taskData);
 
-            const { post: updatedPostData, message } = response.data;
+            const { post: updatedPostData } = response.data;
             // console.log(message); // Optional: for toast notification or debugging
 
             // Get the task's state *before* this update operation from the existing state.
@@ -358,7 +434,6 @@ export function BoardProvider({
                 id: updatedPostData.id.toString(), // Ensure ID is a string from server data
                 assignee: { name: assigneeName },  // Add resolved assignee name
                 priority: taskPriority,           // Add normalized priority
-                // Ensure related data arrays are initialized or correctly merged from server data or preserved
                 watchers: updatedPostData.watchers || taskAsItWasInState.watchers || [],
                 comments: updatedPostData.comments || taskAsItWasInState.comments || [],
                 history: updatedPostData.history || taskAsItWasInState.history || {},

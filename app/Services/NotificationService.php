@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\NotificationTypeEnums;
+use App\Events\UserNotificationReceived;
 use App\Models\BoardConfig;
 use App\Models\Comment;
 use App\Models\LinkedIssues;
@@ -19,48 +20,55 @@ use PremiumAddons\services\PRQueueService;
 
 class NotificationService
 {
-    const NOTIFICATION_GROUPING_INTERVAL = 5;
+    public const NOTIFICATION_GROUPING_INTERVAL = 5;
 
-    /**
-     * @param Object $object
-     *
-     * @return void
-     */
     public function notify(Object $object): void
     {
+        $preparedNotificationsData        = [];
+        $cacheService                     = app(GroupedNotificationCacheService::class);
+        $newlyNotifiedMentionTextsForPost = [];
+
         switch ($object) {
             case $object instanceof Comment:
-                $notifications = $this->parseCommentNotification($object);
-                Notification::insert($notifications);
-
+                $preparedNotificationsData = $this->parseCommentNotification($object);
                 break;
             case $object instanceof Post:
-                $notifications = $this->parsePostNotification($object);
-                Notification::insert($notifications);
-
+                $postProcessingResult             = $this->parsePostNotification($object);
+                $preparedNotificationsData        = $postProcessingResult['notifications'];
+                $newlyNotifiedMentionTextsForPost = $postProcessingResult['newlyNotifiedTexts'];
                 break;
             case $object instanceof LinkedIssues:
-                $notifications = $this->parseLinkedIssueNotification($object);
-                Notification::insert($notifications);
-
+                $preparedNotificationsData = $this->parseLinkedIssueNotification($object);
                 break;
             case $object instanceof BoardConfig:
-
                 break;
             case is_dir(base_path('PremiumAddons')) && $object instanceof PRQueue:
-                $notifications = $this->parsePRQueueNotifications($object);
-                Notification::insert($notifications);
+                $preparedNotificationsData = $this->parsePRQueueNotifications($object);
                 break;
             default:
                 throw new \InvalidArgumentException('Unsupported object type for notification.');
         }
+
+        if (!empty($preparedNotificationsData)) {
+            Notification::insert($preparedNotificationsData);
+
+            foreach ($preparedNotificationsData as $notificationArrayWithoutId) {
+                if (isset($notificationArrayWithoutId['fid_user'], $notificationArrayWithoutId['fid_post'])) {
+                    $cacheService->pushNotification(
+                        (int)$notificationArrayWithoutId['fid_user'],
+                        (int)$notificationArrayWithoutId['fid_post'],
+                        $notificationArrayWithoutId
+                    );
+                    event(new UserNotificationReceived((int)$notificationArrayWithoutId['fid_user'], $notificationArrayWithoutId));
+                }
+            }
+
+            if ($object instanceof Post && !empty($newlyNotifiedMentionTextsForPost)) {
+                $this->updatePostDescriptionWithNotifiedMentions($object, $newlyNotifiedMentionTextsForPost);
+            }
+        }
     }
 
-    /**
-     * @param  Comment $object
-     *
-     * @return array
-     */
     public function parseCommentNotification(Comment $object): array
     {
         $post = Post::find($object->fid_post);
@@ -71,10 +79,10 @@ class NotificationService
         $userIds[$post->assignee_id] = true;
         $userIds[$post->fid_user]    = true;
 
-        $userIds        = $userIds + $this->getWatcherIds($object->fid_post);
+        $userIds += $this->getWatcherIds($object->fid_post);
 
         $truncatedTitle = Str::limit($post->title, 5, '...');
-        $scopeContext   = "#" . $object->fid_post . ": " . $truncatedTitle . $boardName;
+        $scopeContext   = '#' . $object->fid_post . ': ' . $truncatedTitle . $boardName;
 
         $notifications = $this->parseMentions(
             $object->content,
@@ -84,7 +92,7 @@ class NotificationService
             $scopeContext
         );
 
-        foreach ($userIds as $userId => $value) {
+        foreach (array_keys($userIds) as $userId) {
             if ($userId == Auth::id()) {
                 continue;
             }
@@ -92,41 +100,65 @@ class NotificationService
             $notifications[] = [
                 'created_by' => Auth::id(),
                 'type'       => NotificationTypeEnums::COMMENT->value,
-                'content'    => $object->creator->name . " commented on post " . $scopeContext,
+                'content'    => $object->creator->name . ' commented on post ' . $scopeContext,
                 'fid_post'   => $object->fid_post,
                 'fid_board'  => $post->board->id,
                 'fid_user'   => $userId,
-                'created_at' => now(),
-                'updated_at' => now(),
+                'created_at' => now()->toIso8601String(),
+                'updated_at' => now()->toIso8601String(),
+                'is_mention' => false,
             ];
         }
 
         return $notifications;
     }
 
-    /**
-     * @param Post   $object
-     * @return array
-     */
     public function parsePostNotification(Post $object): array
     {
-        $changes = $object->getChanges();
+        $changes               = $object->getChanges();
+        $finalNotifications    = [];
+        $allNewlyNotifiedTexts = [];
 
         $userIds[$object->assignee_id] = true;
         $userIds[$object->fid_user]    = true;
-
-        $userIds = $userIds + $this->getWatcherIds($object->id);
+        $userIds += $this->getWatcherIds($object->id);
 
         $board          = BoardConfig::find($object->fid_board);
         $boardName      = $board->title;
-
-        $fiveMinutesAgo = Carbon::now()->subMinutes(5);
-        $postCreatedAt  = Carbon::parse($object->created_at);
-
         $truncatedTitle = Str::limit($object->title, 5, '...');
+        $scopeContext   = '#' . $object->id . ':' . $truncatedTitle . ' (' . $boardName . ')';
 
-        if (empty($changes) && $postCreatedAt->gte($fiveMinutesAgo)) {
-            $content = [sprintf(
+        $descriptionForMentionParsing = $object->desc;
+
+        if (isset($changes['desc'])) {
+            $changeEntryForDesc = $changes['desc'];
+
+            if (is_array($changeEntryForDesc) && count($changeEntryForDesc) === 2 && array_key_exists(0, $changeEntryForDesc) && array_key_exists(1, $changeEntryForDesc)) {
+                $descriptionForMentionParsing = $changeEntryForDesc[1];
+            } else {
+                $descriptionForMentionParsing = $changeEntryForDesc;
+            }
+        } elseif ($object->wasRecentlyCreated && array_key_exists('desc', $object->getAttributes())) {
+            $descriptionForMentionParsing = $object->getAttributes()['desc'];
+        }
+
+        $mentionsResult = $this->parseMentions(
+            $descriptionForMentionParsing,
+            NotificationTypeEnums::POST,
+            $object->id,
+            $object->fid_board,
+            $scopeContext
+        );
+
+        $finalNotifications    = array_merge($finalNotifications, $mentionsResult['notifications']);
+        $allNewlyNotifiedTexts = array_merge($allNewlyNotifiedTexts, $mentionsResult['newlyNotifiedTexts']);
+
+        $generatedContentForChanges = [];
+        $fiveMinutesAgo             = Carbon::now()->subMinutes(5);
+        $postCreatedAt              = Carbon::parse($object->created_at);
+
+        if (empty($changes) && $object->wasRecentlyCreated && $postCreatedAt->gte($fiveMinutesAgo)) {
+            $generatedContentForChanges = [sprintf(
                 '%s created a new post #%d: %s (%s)',
                 $object->creator->name,
                 $object->id,
@@ -134,60 +166,67 @@ class NotificationService
                 $boardName
             )];
         } elseif (count($changes) > 0) {
-            $content = $this->parsePostChangeNotification($changes, $object, $truncatedTitle, $boardName);
-        }
+            $generatedContentForChanges = $this->parsePostChangeNotification($changes, $object, $truncatedTitle, $boardName);
 
-        if (empty($content)) {
-            return [];
-        }
+            $attributesForRealTimeUpdate = [
+                'column', 'title', 'desc',
+                'assignee_id', 'deadline', 'priority', 'pinned',
+            ];
+            $shouldBroadcastUpdate = false;
+            foreach ($attributesForRealTimeUpdate as $attribute) {
+                if ($object->wasChanged($attribute)) {
+                    $shouldBroadcastUpdate = true;
+                    break;
+                }
+            }
 
-        $scopeContext = "#" . $object->id . ":$truncatedTitle ($boardName)";
+            if ($shouldBroadcastUpdate) {
+                $object->refresh();
 
-        $notifications = $this->parseMentions(
-            $object->desc,
-            NotificationTypeEnums::POST,
-            $object->id,
-            $object->fid_board,
-            $scopeContext
-        );
+                if ($object->wasChanged('assignee_id')) {
+                    $object->load('assignee');
+                }
 
-        foreach ($userIds as $userId => $value) {
-            foreach ($content as $notification) {
-                $notifications[] = [
-                    'created_by' => Auth::id(),
-                    'type'       => NotificationTypeEnums::POST->value,
-                    'content'    => $notification,
-                    'fid_post'   => $object->id,
-                    'fid_board'  => $object->fid_board,
-                    'fid_user'   => $userId,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ];
+                $columnToBroadcast = $object->column;
+                app(RealTimeSyncService::class)->postMoved($object, $columnToBroadcast);
             }
         }
 
-        return $notifications;
+        if ($generatedContentForChanges !== []) {
+            foreach (array_keys($userIds) as $userId) {
+                if ($userId == Auth::id() && !$object->wasRecentlyCreated && !($object->assignee_id == Auth::id() && array_key_exists('assignee_id', $changes))) {
+                    continue;
+                }
+
+                foreach ($generatedContentForChanges as $notificationMessage) {
+                    $finalNotifications[] = [
+                        'created_by' => Auth::id(),
+                        'type'       => NotificationTypeEnums::POST->value,
+                        'content'    => $notificationMessage,
+                        'fid_post'   => $object->id,
+                        'fid_board'  => $object->fid_board,
+                        'fid_user'   => $userId,
+                        'created_at' => now()->toIso8601String(),
+                        'updated_at' => now()->toIso8601String(),
+                        'is_mention' => false,
+                    ];
+                }
+            }
+        }
+
+        return ['notifications' => $finalNotifications, 'newlyNotifiedTexts' => array_unique($allNewlyNotifiedTexts)];
     }
 
-    /**
-     * @param array $changes
-     * @param Post $object
-     * @param string $truncatedTitle
-     * @param $boardName
-     * @return array
-     */
     public function parsePostChangeNotification(array $changes, Post $object, string $truncatedTitle, $boardName): array
     {
         $content = [];
         foreach ($changes as $changedColumn => $newValue) {
 
-            // no need to create a notification for this, we can just read the created_at timestamp
-            // of other notifications
             if ($changedColumn == 'updated_at') {
                 continue;
             }
 
-            if ($changedColumn == "assignee_id") { // this column needs special formatting and additional information
+            if ($changedColumn == 'assignee_id') {
                 $assigneeIds = [(int) $object->getOriginal($changedColumn), (int) $newValue];
                 $assignees   = User::whereIn('id', $assigneeIds)->pluck('name', 'id');
 
@@ -203,7 +242,7 @@ class NotificationService
                 continue;
             }
 
-            if ($changedColumn == "fid_board") { // this column needs special formatting and additional information
+            if ($changedColumn == 'fid_board') {
                 $newBoard = BoardConfig::find($newValue);
 
                 $content[] = sprintf(
@@ -230,12 +269,15 @@ class NotificationService
         return $content;
     }
 
-    /**
-     * @param int   $userId
-     * @return array
-     */
     public function getGroupedNotifications(int $userId): array
     {
+        $cacheService = app(GroupedNotificationCacheService::class);
+        $redisResults = $cacheService->getGroupedNotifications($userId);
+
+        if (!empty($redisResults)) {
+            return $redisResults;
+        }
+
         $rawNotifications = Notification::where('fid_user', $userId)
             ->orderBy('created_at', 'DESC')
             ->take(50)
@@ -266,45 +308,49 @@ class NotificationService
 
         $finalNotifications = [];
 
-        foreach ($groupedByPost as $groups) {
-            foreach ($groups as $group) {
-                $firstNotification = $group[0];
-                $count             = count($group);
-
-                $finalNotifications[] = [
-                    'id'              => $firstNotification->id,
-                    'fid_post'        => $firstNotification->fid_post,
-                    'fid_board'       => $firstNotification->fid_board,
-                    'content'         => $firstNotification->content,
-                    'time'            => $firstNotification->created_at->diffForHumans(),
-                    'type'            => $firstNotification->type,
-                    'additionalCount' => $count > 1 ? $count - 1 : 0,
-                    'seen'            => !is_null($firstNotification->seen_at),
-                    'timestamp'       => $firstNotification->created_at->timestamp,
-                ];
+        foreach ($groupedByPost as $groupOfModels) {
+            if ($groupOfModels === []) {
+                continue;
             }
+
+            usort($groupOfModels, function ($a, $b) {
+                if ($b->created_at->timestamp !== $a->created_at->timestamp) {
+                    return $b->created_at->timestamp <=> $a->created_at->timestamp;
+                }
+
+                $isMentionA = ($a->is_mention ?? false);
+                $isMentionB = ($b->is_mention ?? false);
+
+                return (int)$isMentionB <=> (int)$isMentionA;
+            });
+
+            $firstNotificationModel = $groupOfModels[0];
+
+            $finalNotifications[] = [
+                'id'              => $firstNotificationModel->id,
+                'fid_post'        => $firstNotificationModel->fid_post,
+                'fid_board'       => $firstNotificationModel->fid_board,
+                'content'         => $firstNotificationModel->content,
+                'time'            => $firstNotificationModel->created_at->diffForHumans(),
+                'type'            => $firstNotificationModel->type,
+                'additionalCount' => count($groupOfModels) > 1 ? count($groupOfModels) - 1 : 0,
+                'seen'            => !is_null($firstNotificationModel->seen_at),
+                'timestamp'       => $firstNotificationModel->created_at->timestamp,
+                'raw_group'       => array_map(fn ($n) => $n->toArray(), $groupOfModels),
+            ];
         }
 
-        usort($finalNotifications, function ($a, $b) {
-            return $b['timestamp'] <=> $a['timestamp'];
-        });
+        usort($finalNotifications, fn ($a, $b) => $b['timestamp'] <=> $a['timestamp']);
 
-        foreach ($finalNotifications as &$fn) {
-            unset($fn['timestamp']);
+        $cacheService->primeFromDatabase($userId, $finalNotifications);
+
+        foreach ($finalNotifications as &$r) {
+            unset($r['timestamp']);
         }
 
         return $finalNotifications;
     }
 
-    /**
-     * @param string                $content
-     * @param NotificationTypeEnums $objectContext
-     * @param int                   $postId
-     * @param int                   $boardId
-     * @param string                $scopeContext
-     *
-     * @return array
-     */
     public function parseMentions(
         string                $content,
         NotificationTypeEnums $objectContext,
@@ -312,60 +358,92 @@ class NotificationService
         int                   $boardId,
         string                $scopeContext
     ): array {
-        $mentions = $this->extractAndCleanSpanContent($content);
+        $extractedMentions = $this->extractAndCleanSpanContent($content);
 
-        if (empty($mentions)) {
-            return [];
+        if ($extractedMentions === []) {
+            return ['notifications' => [], 'newlyNotifiedTexts' => []];
         }
 
-        $notifications    = [];
-        $mentionedUserIds = User::whereIn('name', $mentions)->pluck('id')->toArray();
+        $notificationsToReturn     = [];
+        $newlyNotifiedMentionTexts = [];
 
-        if (empty($mentionedUserIds)) {
-            return [];
+        $mentionsToConsider = array_filter($extractedMentions, fn ($mention) => !$mention['notified']);
+        $userNamesToQuery   = array_column($mentionsToConsider, 'text');
+
+        if ($userNamesToQuery === []) {
+            return ['notifications' => [], 'newlyNotifiedTexts' => []];
         }
 
-        foreach ($mentionedUserIds as $userId) {
-            $notifications[] = [
-                'created_by' => Auth::id(),
-                'type'       => $objectContext->value,
-                'content'    => "You were mentioned in a " . $objectContext->value . " on $scopeContext",
-                'fid_post'   => $postId,
-                'fid_board'  => $boardId,
-                'fid_user'   => $userId,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ];
+        $mentionedUsers = User::whereIn('name', array_unique($userNamesToQuery))->pluck('id', 'name')->toArray();
+
+        if (empty($mentionedUsers)) {
+            return ['notifications' => [], 'newlyNotifiedTexts' => []];
         }
 
-        return $notifications;
-    }
+        foreach ($mentionsToConsider as $mention) {
+            $userName = $mention['text'];
+            if (isset($mentionedUsers[$userName])) {
+                $userId = $mentionedUsers[$userName];
 
-    /**
-     * @param string $contents
-     * @return array
-     */
-    function extractAndCleanSpanContent(string $contents): array
-    {
-        $pattern = '/<span[^>]*>\s*@([^<]+)<\/span>/i';
+                if ($userId == Auth::id()) {
+                    continue;
+                }
 
-        preg_match_all($pattern, $contents, $matches);
-
-        $cleanedContents = [];
-
-        if (!empty($matches[1])) {
-            foreach ($matches[1] as $content) {
-                $cleanedContents[] = trim($content);
+                $notificationsToReturn[] = [
+                    'created_by' => Auth::id(),
+                    'type'       => $objectContext->value,
+                    'content'    => 'You were mentioned in a ' . $objectContext->value . " on $scopeContext",
+                    'fid_post'   => $postId,
+                    'fid_board'  => $boardId,
+                    'fid_user'   => $userId,
+                    'created_at' => now()->toIso8601String(),
+                    'updated_at' => now()->toIso8601String(),
+                    'is_mention' => true,
+                ];
+                $newlyNotifiedMentionTexts[] = $userName;
             }
         }
 
-        return $cleanedContents;
+        return ['notifications' => $notificationsToReturn, 'newlyNotifiedTexts' => array_unique($newlyNotifiedMentionTexts)];
     }
 
-    /**
-     * @param LinkedIssues $object
-     * @return array
-     */
+    public function extractAndCleanSpanContent(string $contents): array
+    {
+        if (in_array(trim($contents), ['', '0'], true)) {
+            return [];
+        }
+
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+
+        if (!$dom->loadHTML('<?xml encoding="utf-8" ?><body>' . $contents . '</body>')) {
+            libxml_clear_errors();
+            return [];
+        }
+        libxml_clear_errors();
+
+        $xpath = new \DOMXPath($dom);
+        $spans = $xpath->query("//span[@data-type='mention']");
+
+        $extractedMentions = [];
+        if ($spans) {
+            foreach ($spans as $spanNode) {
+                if ($spanNode instanceof \DOMElement) {
+                    $text = trim((string) $spanNode->nodeValue);
+                    if (str_starts_with($text, '@')) {
+                        $username            = substr($text, 1);
+                        $notified            = $spanNode->hasAttribute('data-notified') && $spanNode->getAttribute('data-notified') === 'true';
+                        $extractedMentions[] = [
+                            'text'     => $username,
+                            'notified' => $notified,
+                        ];
+                    }
+                }
+            }
+        }
+        return $extractedMentions;
+    }
+
     private function parseLinkedIssueNotification(LinkedIssues $object): array
     {
         if ($object->wasRecentlyCreated) {
@@ -376,11 +454,10 @@ class NotificationService
             $action = 'updated';
         }
 
-        if (!isset($object->fid_origin_post, $object->fid_related_post)) {
+        if ($object->fid_origin_post === null && $object->fid_related_post === null) {
             return [];
         }
 
-        // 3. Eager-load relationships before building the notification.
         $object->load(['creator', 'post', 'relatedPost']);
 
         /** @var Post $post */
@@ -389,7 +466,8 @@ class NotificationService
         /** @var Post $relatedPost */
         $relatedPost = $object->relatedPost;
 
-        $userIds     = array_unique(array_merge([
+        $userIds     = array_unique(array_merge(
+            [
                 $object->fid_user,
                 $relatedPost->assignee_id,
                 $relatedPost->fid_user,
@@ -427,18 +505,15 @@ class NotificationService
                 'fid_post'   => $post->id,
                 'fid_board'  => $post->fid_board,
                 'fid_user'   => $userId,
-                'created_at' => now(),
-                'updated_at' => now(),
+                'created_at' => now()->toIso8601String(),
+                'updated_at' => now()->toIso8601String(),
+                'is_mention' => false,
             ];
         }
 
         return $notifications;
     }
 
-    /**
-     * @param PRQueue $queue
-     * @return array
-     */
     private function parsePRQueueNotifications(PRQueue $queue): array
     {
         /**
@@ -462,17 +537,19 @@ class NotificationService
             array_keys($this->getWatcherIds($post->id))
         ));
 
-        $now = now();
+        $now    = now();
+        $nowIso = $now->toIso8601String();
 
-        return array_map(fn($userId) => [
+        return array_map(fn ($userId) => [
             'created_by' => $actorId,
             'type'       => NotificationTypeEnums::BRANCH->value,
             'content'    => $message,
             'fid_post'   => $post->id,
             'fid_board'  => $post->fid_board,
             'fid_user'   => $userId,
-            'created_at' => $now,
-            'updated_at' => $now,
+            'created_at' => $nowIso,
+            'updated_at' => $nowIso,
+            'is_mention' => false,
         ], $recipientIds);
     }
 
@@ -512,22 +589,15 @@ class NotificationService
         };
     }
 
-    /**
-     * @param PRQueue $queue
-     * @param array   $changes
-     * @param int     $maxRetries
-     * @return string|null
-     */
     private function classifyQueueEvent(PRQueue $queue, array $changes, int $maxRetries): ?string
     {
-        if (empty($changes)) {
+        if ($changes === []) {
             return 'submitted';
         }
 
-        if (isset($changes['outcome']) &&
+        if (isset($changes['outcome'])     &&
             $queue->retries >= $maxRetries &&
-            $queue->outcome === PRQueueOutcomeEnum::Failure->value)
-        {
+            $queue->outcome === PRQueueOutcomeEnum::Failure->value) {
             return 'max_retries_failed';
         }
 
@@ -538,10 +608,6 @@ class NotificationService
         return null;
     }
 
-    /**
-     * @param int $postId
-     * @return array
-     */
     private function getWatcherIds(int $postId): array
     {
         $watcherIds = [];
@@ -555,5 +621,59 @@ class NotificationService
         }
 
         return $watcherIds;
+    }
+
+    protected function updatePostDescriptionWithNotifiedMentions(Post $post, array $newlyNotifiedTexts): void
+    {
+        if ($newlyNotifiedTexts === []) {
+            return;
+        }
+
+        $currentDesc = $post->desc;
+        if (in_array(trim($currentDesc), ['', '0'], true)) {
+            return;
+        }
+
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        if (!$dom->loadHTML('<?xml encoding="utf-8" ?><body>' . $currentDesc . '</body>')) {
+            libxml_clear_errors();
+            return;
+        }
+        libxml_clear_errors();
+
+        $xpath = new \DOMXPath($dom);
+        $spans = $xpath->query("//span[@data-type='mention']");
+
+        $modified = false;
+        if ($spans && $spans->length > 0) {
+            foreach ($spans as $spanNode) {
+                if ($spanNode instanceof \DOMElement) {
+                    $text = trim((string) $spanNode->nodeValue);
+                    if (str_starts_with($text, '@')) {
+                        $username = substr($text, 1);
+                        if (in_array($username, $newlyNotifiedTexts) && (!$spanNode->hasAttribute('data-notified') || $spanNode->getAttribute('data-notified') !== 'true')) {
+                            $spanNode->setAttribute('data-notified', 'true');
+                            $modified = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($modified) {
+            $bodyNode = $dom->getElementsByTagName('body')->item(0);
+            $newDesc  = '';
+            if ($bodyNode && $bodyNode->hasChildNodes()) {
+                foreach ($bodyNode->childNodes as $child) {
+                    $newDesc .= $dom->saveHTML($child);
+                }
+            }
+
+            if (!in_array(trim($newDesc), ['', '0'], true)) {
+                $post->desc = $newDesc;
+                $post->saveQuietly();
+            }
+        }
     }
 }
