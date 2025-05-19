@@ -31,7 +31,7 @@ readonly class PRQueueParserService implements NotificationParserInterface
          * @var Post $post
          */
         $post        = $queue->post()->with(['board', 'creator'])->firstOrFail();
-        $title       = Str::limit($post->title, 5, '…');
+        $title       = Str::limit($post->title, config('formatting.titleLength'), '…');
         $changes     = $queue->getChanges();
         $maxRetries  = PRQueueService::MAX_RETRIES;
         $event       = $this->classifyQueueEvent($queue, $changes, $maxRetries);
@@ -63,21 +63,6 @@ readonly class PRQueueParserService implements NotificationParserInterface
             ],
             $recipientIds
         );
-    }
-
-    /**
-     * @throws InvalidArgumentException
-     * @return list<int>
-     */
-    public function getNewlyNotifiedUserIds(object $entity): array
-    {
-        if (! $entity instanceof PRQueue) {
-            throw new InvalidArgumentException(
-                sprintf('PRQueueParserService expects %s, %s given', PRQueue::class, $entity::class)
-            );
-        }
-
-        return [];
     }
 
     /**
