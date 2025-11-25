@@ -5,3 +5,4 @@ resources:
   - mysql.yaml
   - n8n.yaml
   - redis.yaml
+  - jenkins.yaml
