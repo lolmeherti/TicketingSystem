@@ -18,6 +18,8 @@ spec:
         memory: "1Gi"
         cpu: "500m"
     env:
+      - name: NODE_OPTIONS
+        value: "--max-old-space-size=1536"
       - name: DB_CONNECTION
         value: mysql
       - name: DB_HOST
@@ -103,6 +105,10 @@ spec:
 
 pipeline {
     agent none
+
+    options {
+        disableConcurrentBuilds()
+    }
 
     environment {
         DOCKER_USER = 'deampuleadd'
